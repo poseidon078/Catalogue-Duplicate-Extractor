@@ -14,10 +14,11 @@ from dataclasses import dataclass
 from collections import defaultdict
 import argparse
 import logging
+from itertools import combinations
 
 import Levenshtein
 
-def approx_equal(str1: str, str2: str, threshold: float = 0.5) -> bool:
+def approx_equal(str1: str, str2: str, threshold: float = 0.95) -> bool:
     """
     Approximate match using Levenshtein ratio.
     threshold ∈ [0,1] → how strict the match is.
@@ -630,9 +631,10 @@ class GPIDGenerator:
                 return True  # treat empty specs as similar
             matches = sum(
                 1 for f in all_fields
-                if f in specs1 and f in specs2 and approx_equal(specs1[f], specs2[f])
+                if f in specs1 and f in specs2 and approx_equal(specs1[f], specs2[f], self.similarity_threshold)
             )
-            return matches / len(all_fields) >= spec_match_threshold
+            # print(matches)
+            return matches / len(all_fields) >= self.similarity_threshold
 
         for identity, items in identity_groups.items():
             groups_in_identity: List[Set[str]] = []
@@ -674,29 +676,90 @@ class DataAnalyzer:
         self.df = df
     
     def generate_data_quality_report(self) -> Dict:
-        """Generate comprehensive data quality report"""
+        """Generate comprehensive data quality report including obvious duplicates"""
         report = {
             'total_products': len(self.df),
             'missing_values': {},
             'brand_distribution': {},
             'category_distribution': {},
-            'potential_duplicates': []
+            'obvious_duplicates': []
         }
         
-        # TODO: Implement data quality analysis
-        # - Check for missing values in key columns
-        # - Analyze brand and category distributions
-        # - Identify potential duplicates
+        # 1. Missing values in key columns
+        key_columns = ['product_id', 'name', 'brand', 'category', 'model', 'core_specs']
+        for col in key_columns:
+            missing_count = self.df[col].isna().sum() if col in self.df.columns else 0
+            report['missing_values'][col] = missing_count
+        
+        # 2. Brand distribution
+        if 'brand' in self.df.columns:
+            brand_counts = self.df['brand'].dropna().str.strip().str.lower().value_counts().to_dict()
+            report['brand_distribution'] = dict(sorted(brand_counts.items(), key=lambda x: -x[1]))
+        
+        # 3. Category distribution
+        if 'category' in self.df.columns:
+            category_counts = self.df['category'].dropna().str.strip().str.lower().value_counts().to_dict()
+            report['category_distribution'] = dict(sorted(category_counts.items(), key=lambda x: -x[1]))
+        
+        # 4. Obvious duplicates
+        report['obvious_duplicates'] = self.identify_obvious_duplicates()
         
         return report
     
-    def identify_obvious_duplicates(self) -> List[Tuple[str, str, float]]:
-        """Identify products that are likely duplicates based on name similarity"""
-        
-        # TODO: Implement duplicate detection
-        # Return list of (product_id1, product_id2, similarity_score) tuples
-        
-        return []
+    def identify_obvious_duplicates(self) -> List[Tuple[str, str]]:
+        """
+        Identify products that are exact duplicates:
+        - Same brand
+        - Same model
+        - All key specs match (specifications)
+        Returns list of (product_id1, product_id2)
+        """
+        potential_duplicates = []
+
+        # Preprocess: normalize brand, model, and parse specifications
+        df_clean = self.df[['product_id', 'brand', 'model', 'specifications']].dropna(subset=['brand', 'model', 'specifications']).copy()
+        df_clean['brand_norm'] = df_clean['brand'].str.strip().str.lower()
+        df_clean['model_norm'] = df_clean['model'].str.strip().str.lower()
+
+        # Parse JSON strings to dict
+        def parse_specs(spec):
+            if isinstance(spec, dict):
+                return spec
+            if isinstance(spec, str):
+                try:
+                    return json.loads(spec)
+                except json.JSONDecodeError:
+                    return {}
+            return {}
+
+        df_clean['specs_dict'] = df_clean['specifications'].apply(parse_specs)
+
+        # Flatten specifications to a hashable tuple
+        def flatten_specs(specs: dict) -> tuple:
+            flat = []
+            for cat, sub in specs.items():
+                if isinstance(sub, dict):
+                    for field, val in sub.items():
+                        flat.append((cat, field, str(val).strip().lower()))
+            return tuple(sorted(flat))
+
+        df_clean['flat_specs'] = df_clean['specs_dict'].apply(flatten_specs)
+
+        # Group by brand, model, flat_specs
+        group_map = {}
+        for idx, row in df_clean.iterrows():
+            key = (row['brand_norm'], row['model_norm'], row['flat_specs'])
+            group_map.setdefault(key, []).append(row['product_id'])
+
+        # Generate all pairs within groups with more than one product
+        for product_ids in group_map.values():
+            if len(product_ids) > 1:
+                for pid1, pid2 in combinations(product_ids, 2):
+                    potential_duplicates.append((pid1, pid2))
+
+        return potential_duplicates
+
+
 
 class ResultValidator:
     """Validates the quality of GPID assignments"""
@@ -738,7 +801,7 @@ class ResultValidator:
         }
     
     def validate_groupings(self) -> Dict[str, any]:
-        """Validate the quality of GPID groupings"""
+        """Validate the quality of GPID groupings including brand, model, and fuzzy key specs"""
 
         validation_results = {
             'total_products': len(self.gpid_mappings),
@@ -776,7 +839,7 @@ class ResultValidator:
         for gpid, product_ids in gpid_groups.items():
             size = len(product_ids)
 
-            # flag singletons
+            # Flag singletons
             if size == singleton_threshold:
                 validation_results['potential_issues'].append({
                     'gpid': gpid,
@@ -784,7 +847,7 @@ class ResultValidator:
                     'product_ids': product_ids
                 })
 
-            # flag overly large groups
+            # Flag overly large groups
             if size > large_group_threshold:
                 validation_results['potential_issues'].append({
                     'gpid': gpid,
@@ -792,14 +855,33 @@ class ResultValidator:
                     'product_ids': product_ids
                 })
 
-            # --- Check for mismatched key specs ---
-            subset = self.df[self.df['product_id'].isin(product_ids)]
-            all_specs = [str_to_dict(v) for v in subset['specifications'].dropna().tolist()]
+            # --- Brand and model consistency using self.df ---
+            subset_df = self.df[self.df['product_id'].isin(product_ids)]
+            brands = set(subset_df['brand'].dropna().str.strip().str.lower())
+            models = set(subset_df['model'].dropna().str.strip().str.lower())
+
+            if len(brands) > 1:
+                validation_results['potential_issues'].append({
+                    'gpid': gpid,
+                    'issue': 'brand_mismatch',
+                    'brands': list(brands),
+                    'product_ids': product_ids
+                })
+            if len(models) > 1:
+                validation_results['potential_issues'].append({
+                    'gpid': gpid,
+                    'issue': 'model_mismatch',
+                    'models': list(models),
+                    'product_ids': product_ids
+                })
+
+            # --- Check for mismatched key specs using approx_equal ---
+            all_specs = [str_to_dict(v) for v in subset_df['specifications'].dropna().tolist()]
 
             for category, cat_fields in self.core_key_specs.items():   # e.g. laptop/tv
                 for subcat, fields in cat_fields.items():             # e.g. "processor", "memory"
                     for field in fields.keys():                       # e.g. "brand", "model"
-                        values = set()
+                        values = []
                         for spec_dict in all_specs:
                             if not isinstance(spec_dict, dict):
                                 continue
@@ -808,17 +890,29 @@ class ResultValidator:
                                 if isinstance(sub_dict, dict):
                                     val = sub_dict.get(field)
                                     if val is not None:
-                                        norm_val = str(val).strip().lower()
-                                        values.add(norm_val)
-                        if len(values) > 1:  # mismatch found
+                                        values.append(str(val).strip().lower())
+
+                        # Compare all values pairwise using approx_equal
+                        mismatch_found = False
+                        for i in range(len(values)):
+                            for j in range(i + 1, len(values)):
+                                if not self.approx_equal(values[i], values[j], 0.5):
+                                    mismatch_found = True
+                                    break
+                            if mismatch_found:
+                                break
+
+                        if mismatch_found:
                             validation_results['potential_issues'].append({
                                 'gpid': gpid,
                                 'issue': f'mismatched_{category}.{subcat}.{field}',
-                                'values': list(values),
+                                'values': values,
                                 'product_ids': product_ids
                             })
 
         return validation_results
+
+
 
 
 def main():
