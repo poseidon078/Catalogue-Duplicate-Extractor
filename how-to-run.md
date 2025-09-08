@@ -1,5 +1,6 @@
 # Command
 python /workspaces/codespaces-jupyter/notebooks/template.py --input /workspaces/codespaces-jupyter/data/enriched-products-export-2025-09-05T07-49-08.csv --output /workspaces/codespaces-jupyter/results --threshold 0.9
+trying with different thresholds result in different extent of groupings
 
 # Logic
 1. _group_similar_products groups products that should share the same GPID. It first clusters products strictly by category, brand, and model, then splits each cluster into subgroups based on fuzzy similarity of core specifications. Products whose flat specs match above a configurable threshold are grouped together. The function returns a list of sets, each containing product IDs considered similar.
