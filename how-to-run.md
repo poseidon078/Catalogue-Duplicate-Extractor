@@ -1,0 +1,2 @@
+# Command
+python /workspaces/codespaces-jupyter/notebooks/template.py --input /workspaces/codespaces-jupyter/data/enriched-products-export-2025-09-05T07-49-08.csv --output /workspaces/codespaces-jupyter/results --threshold 0.9

@@ -1,0 +1,24 @@
+
+=== SUMMARY ===
+Total products processed: 6590
+Unique GPIDs generated: 6401
+Average products per GPID: 1.03
+Data quality issues: 0
+
+=== SUMMARY ===
+Total products processed: 6590
+Unique GPIDs generated: 5994
+Average products per GPID: 1.10
+Data quality issues: 0
+
+=== SUMMARY ===
+Total products processed: 6590
+Unique GPIDs generated: 5990
+Average products per GPID: 1.10
+Data quality issues: 0
+
+=== SUMMARY ===
+Total products processed: 6590
+Unique GPIDs generated: 5837
+Average products per GPID: 1.13
+Data quality issues: 0
